@@ -44,6 +44,21 @@ CREATE TABLE IF NOT EXISTS artifacts (
     updated_at       REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_artifacts_status ON artifacts(status);
+
+-- One Ed25519 attestation per artifact, at most. The PRIMARY KEY makes the
+-- credential idempotent: concurrent issue requests serialize on this table
+-- and the losers read back the winner's row instead of inserting a second
+-- credential. Only ``passed`` artifacts ever get a row (enforced by the web
+-- layer together with a live digest re-check).
+CREATE TABLE IF NOT EXISTS attestations (
+    artifact_id    TEXT PRIMARY KEY,
+    claim_json     TEXT NOT NULL,
+    signature_b64  TEXT NOT NULL,
+    size_bytes     INTEGER NOT NULL,
+    sha256         TEXT NOT NULL,
+    created_at     REAL NOT NULL,
+    FOREIGN KEY (artifact_id) REFERENCES artifacts(id)
+);
 """
 
 _local = threading.local()
@@ -402,3 +417,63 @@ def detach_after_ack(artifact_id: str, stream_id: str) -> None:
         """,
         (time.time(), artifact_id, ST_PENDING, stream_id),
     )
+
+
+# --------------------------------------------------------------------------- #
+# Attestation registry
+# --------------------------------------------------------------------------- #
+def get_attestation(artifact_id: str) -> Optional[sqlite3.Row]:
+    """Return the registered credential row, or None if none exists yet."""
+    init_db()
+    conn = get_conn()
+    return conn.execute(
+        "SELECT * FROM attestations WHERE artifact_id = ?", (artifact_id,)
+    ).fetchone()
+
+
+def register_attestation(artifact_id: str, claim_json: str,
+                         signature_b64: str, size_bytes: int,
+                         sha256_hex: str) -> tuple[sqlite3.Row, bool]:
+    """Idempotently register a credential for one artifact.
+
+    Returns ``(row, created)``. The first caller for a given artifact inserts
+    and gets ``created=True``; every concurrent/repeated request is blocked by
+    the primary key, reads the existing row back and gets ``created=False``.
+    Because the claim carries no randomness or timestamp, the winner's and the
+    loser's documents are byte-identical anyway.
+
+    A serialized transaction (``BEGIN IMMEDIATE``) makes the
+    check-then-insert atomic; the credential becomes visible only once the
+    whole row -- claim and signature together -- has committed, so an
+    interruption can never leave a half-registered, unverifiable credential.
+    """
+    init_db()
+    conn = get_conn()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        existing = conn.execute(
+            "SELECT * FROM attestations WHERE artifact_id = ?",
+            (artifact_id,),
+        ).fetchone()
+        if existing is not None:
+            conn.execute("COMMIT")
+            return existing, False
+        now = time.time()
+        conn.execute(
+            """
+            INSERT INTO attestations (artifact_id, claim_json, signature_b64,
+                                      size_bytes, sha256, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (artifact_id, claim_json, signature_b64, size_bytes,
+             sha256_hex, now),
+        )
+        conn.execute("COMMIT")
+        row = conn.execute(
+            "SELECT * FROM attestations WHERE artifact_id = ?",
+            (artifact_id,),
+        ).fetchone()
+        return row, True
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise

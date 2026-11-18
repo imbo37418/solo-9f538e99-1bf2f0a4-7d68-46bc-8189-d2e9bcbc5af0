@@ -15,6 +15,13 @@ def _int(name: str, default: int) -> int:
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 DB_PATH = Path(os.environ.get("DB_PATH", DATA_DIR / "app.db"))
 STORAGE_DIR = Path(os.environ.get("STORAGE_DIR", DATA_DIR / "artifacts"))
+# Ed25519 signing key for artifact attestations. It lives on the persistent
+# data volume (never in the image), is created once with 0600 permissions and
+# never changes afterwards, so every attestation ever issued stays verifiable
+# with the public key downloaded from /attestation/key.pem.
+SIGNING_KEY_PATH = Path(
+    os.environ.get("SIGNING_KEY_PATH", DATA_DIR / "ed25519" / "signing.key")
+)
 
 REDIS_HOST = os.environ.get("REDIS_HOST", "redis")
 REDIS_PORT = _int("REDIS_PORT", 6379)

@@ -29,12 +29,20 @@
     .passed { background: #dcfce7; }
     .failed { background: #fee2e2; }
     .muted { color: #6b7280; }
+    .linkbtn { background: none; border: 0; color: #2563eb;
+               cursor: pointer; padding: 0; font: inherit;
+               text-decoration: underline; }
   </style>
 </head>
 <body>
   <h1>SHA-256 文件校验平台</h1>
   <p class="muted">上传不超过 {{ limit_mib }} MiB 的文件并提供预期 SHA-256；
-     仅校验通过（passed）的制品可以下载。</p>
+     仅校验通过（passed）的制品可以下载，并可签发可独立验签的 Ed25519 凭证。</p>
+  <p class="muted">
+    验签材料：
+    <a href="{{ url_for('attestation_public_key') }}">Ed25519 公钥（PEM）</a> ·
+    <a href="{{ url_for('attestation_encoding_rules') }}">签名与编码规则</a>
+  </p>
 
   {% with messages = get_flashed_messages(with_categories=true) %}
     {% for category, msg in messages %}
@@ -83,7 +91,19 @@
           <td class="muted">{{ row.last_error or "" }}</td>
           <td>
             {% if row.status == "passed" %}
-              <a href="{{ url_for('download', artifact_id=row.id) }}">下载</a>
+              <div><a href="{{ url_for('download', artifact_id=row.id) }}">下载制品</a></div>
+              {% if row.id in attested %}
+                <div><a href="{{ url_for('download_attestation', artifact_id=row.id) }}">下载凭证</a></div>
+                <form method="post" action="{{ url_for('issue_attestation', artifact_id=row.id) }}"
+                      style="display:inline">
+                  <button type="submit" class="linkbtn">重新获取同一份凭证</button>
+                </form>
+              {% else %}
+                <form method="post" action="{{ url_for('issue_attestation', artifact_id=row.id) }}"
+                      style="display:inline">
+                  <button type="submit" class="linkbtn">签发 Ed25519 凭证</button>
+                </form>
+              {% endif %}
             {% else %}
               <span class="muted">—</span>
             {% endif %}
